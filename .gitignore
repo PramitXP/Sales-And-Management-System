@@ -1,0 +1,8 @@
+﻿node_modules/
+build/
+dist/
+release/
+*.log
+.DS_Store
+component*.txt
+component.json
