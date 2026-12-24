@@ -1,6 +1,5 @@
-const { app, BrowserWindow, ipcMain, dialog, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog } = require("electron");
 const path = require("node:path");
-const os = require("node:os");
 const fs = require("node:fs");
 
 const devUrl = process.env.VITE_DEV_SERVER_URL;
@@ -14,6 +13,8 @@ const EMPTY_DATA = {
   sales: [],
   settings: { lowStockThreshold: 5 },
 };
+
+const PRINT_SIZES = ["a4", "a5", "r80", "r58", "custom"];
 
 function ensureDataFile() {
   dataDir = app.getPath("userData");
@@ -34,6 +35,32 @@ function readData() {
 function writeData(data) {
   fs.writeFileSync(dataFile, JSON.stringify(data, null, 2), "utf-8");
   return true;
+}
+
+function clampNum(v, min, max, fallback) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+}
+
+function sanitizePrefs(p) {
+  const h = Number(p?.customH);
+  return {
+    size: PRINT_SIZES.includes(p?.size) ? p.size : "a4",
+    customW: clampNum(p?.customW, 40, 400, 80),
+    customH: !Number.isFinite(h) || h <= 0 ? 0 : clampNum(h, 60, 600, 0),
+  };
+}
+
+function printPrefsFile() {
+  return path.join(app.getPath("userData"), "print-prefs.json");
+}
+
+function readPrintPrefs() {
+  try {
+    return sanitizePrefs(JSON.parse(fs.readFileSync(printPrefsFile(), "utf-8")));
+  } catch {
+    return sanitizePrefs({});
+  }
 }
 
 function escapeHtml(value) {
@@ -137,77 +164,62 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle("print:preview-pdf", async (event) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win) {
-      return { ok: false, error: "Window not found." };
-    }
-
-    const pdfPath = path.join(os.tmpdir(), `himanshu-invoice-${Date.now()}.pdf`);
-    let cssKey = null;
-
+  // Remembers the last chosen paper size.
+  ipcMain.handle("print:save-size", (_event, prefs) => {
     try {
-      cssKey = await win.webContents.insertCSS(`
-        #root { display: none !important; }
-        #print-root { display: block !important; height: auto !important; }
-        .invoice-print-overlay {
-          position: static !important;
-          inset: auto !important;
-          display: block !important;
-          height: auto !important;
-          padding: 0 !important;
-          margin: 0 !important;
-          background: #ffffff !important;
-        }
-        .invoice-print-sheet {
-          width: 100% !important;
-          max-width: 100% !important;
-          max-height: none !important;
-          overflow: visible !important;
-          box-shadow: none !important;
-          border-radius: 0 !important;
-          padding: 0 !important;
-          margin: 0 !important;
-        }
-      `);
-
-      const pdfBuffer = await win.webContents.printToPDF({
-        printBackground: true,
-        pageSize: "A4",
-        margins: { marginType: "none" },
-      });
-
-      fs.writeFileSync(pdfPath, pdfBuffer);
-      const openError = await shell.openPath(pdfPath);
-      if (openError) {
-        return { ok: false, error: openError };
-      }
-
-      return { ok: true, path: pdfPath };
+      fs.writeFileSync(printPrefsFile(), JSON.stringify(sanitizePrefs(prefs)), "utf-8");
+      return true;
     } catch {
-      return { ok: false, error: "Could not generate A4 PDF preview." };
-    } finally {
-      if (cssKey) {
-        await win.webContents.removeInsertedCSS(cssKey).catch(() => {});
-      }
+      return false;
     }
   });
 
+  // Opens the system print dialog with the chosen paper size.
+  ipcMain.handle(
+    "print:run",
+    (event, req) =>
+      new Promise((resolve) => {
+        const key = PRINT_SIZES.includes(req?.key) ? req.key : "a4";
+        const w = clampNum(req?.w, 40, 400, 210);
+        const h = clampNum(req?.h, 60, 600, 297);
+        const pageSize =
+          key === "a4"
+            ? "A4"
+            : key === "a5"
+              ? "A5"
+              : { width: Math.round(w * 1000), height: Math.round(h * 1000) };
+        event.sender.print(
+          {
+            silent: false,
+            printBackground: true,
+            margins: { marginType: "none" },
+            pageSize,
+          },
+          (ok, reason) => resolve({ ok, error: ok ? undefined : reason })
+        );
+      })
+  );
+
   ipcMain.handle("print:open-preview", async (event, sale, settings) => {
     const parent = BrowserWindow.fromWebContents(event.sender);
+    const prefs = readPrintPrefs();
+    const prefsJson = JSON.stringify(prefs).replace(/</g, "\\u003c");
+
     const previewWin = new BrowserWindow({
-      width: 820,
+      width: 940,
       height: 960,
       parent: parent || undefined,
       title: `Invoice ${sale?.billNumber ?? ""} - Print Preview`,
       icon: path.join(__dirname, "..", "assets", "HimanshuStationery.png"),
       autoHideMenuBar: true,
       webPreferences: {
+        preload: path.join(__dirname, "print-preload.js"),
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: true,
       },
     });
+    previewWin.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 
     const rowsHtml = (sale?.lines || [])
       .map(
@@ -226,8 +238,9 @@ app.whenReady().then(() => {
 <head>
   <meta charset="utf-8" />
   <title>Invoice ${escapeHtml(sale?.billNumber)}</title>
+  <style id="pagestyle">@page { size: 210mm 297mm; margin: 0; }</style>
   <style>
-    @page { size: A4 portrait; margin: 10mm; }
+    :root { --w: 210mm; --m: 10mm; }
     html, body {
       margin: 0;
       padding: 0;
@@ -235,25 +248,35 @@ app.whenReady().then(() => {
       color: #204829;
       background: #f3fbf4;
     }
+    body { overflow-x: auto; }
     .toolbar {
       position: sticky;
       top: 0;
+      z-index: 5;
       display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
       align-items: center;
       justify-content: space-between;
-      padding: 12px 20px;
+      padding: 10px 20px;
       background: #ffffff;
       border-bottom: 1px solid #d9efe0;
     }
-    .toolbar-note {
+    .left { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+    .custom { display: flex; gap: 10px; align-items: center; }
+    .toolbar label { font-size: 12px; font-weight: 600; color: #3f7a4d; display: flex; align-items: center; gap: 6px; }
+    .toolbar select, .toolbar input {
+      padding: 6px 8px;
+      border: 1px solid #bce3c6;
+      border-radius: 6px;
       font-size: 13px;
-      color: #3f7a4d;
-      font-weight: 600;
+      color: #204829;
+      background: #ffffff;
     }
-    .toolbar-actions {
-      display: flex;
-      gap: 8px;
-    }
+    .toolbar input { width: 70px; }
+    .toolbar-note { font-size: 12px; color: #3f7a4d; font-weight: 600; }
+    .toolbar-actions { display: flex; gap: 8px; align-items: center; }
+    #status { font-size: 12px; color: #b91c1c; }
     button {
       padding: 8px 16px;
       border-radius: 8px;
@@ -265,19 +288,15 @@ app.whenReady().then(() => {
       cursor: pointer;
     }
     button:hover { background: #1c8845; }
-    button.secondary {
-      background: #ffffff;
-      color: #204829;
-      border-color: #bce3c6;
-    }
+    button.secondary { background: #ffffff; color: #204829; border-color: #bce3c6; }
     button.secondary:hover { background: #f3fbf4; }
     .sheet {
-      max-width: 190mm;
+      box-sizing: border-box;
+      width: var(--w);
       margin: 20px auto;
+      padding: var(--m);
       background: #ffffff;
-      padding: 28px;
-      border-radius: 14px;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
     }
     .top {
       display: flex;
@@ -286,12 +305,7 @@ app.whenReady().then(() => {
       border-bottom: 1px solid #dcf2e3;
       padding-bottom: 14px;
     }
-    h2 {
-      margin: 0;
-      font-family: Georgia, "Times New Roman", serif;
-      font-size: 24px;
-      color: #14532d;
-    }
+    h2 { margin: 0; font-family: Georgia, "Times New Roman", serif; font-size: 24px; color: #14532d; }
     .sub { font-size: 13px; color: #22c55e; margin-top: 2px; }
     .pan { font-size: 13px; font-weight: 600; color: #166534; margin-top: 4px; }
     .meta { text-align: right; font-size: 13px; color: #22c55e; }
@@ -299,12 +313,7 @@ app.whenReady().then(() => {
     .billed { margin-top: 16px; font-size: 14px; }
     .billed-label { color: #22c55e; font-size: 13px; }
     .billed-name { font-weight: 600; color: #14532d; margin-top: 2px; }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      margin-top: 18px;
-      font-size: 14px;
-    }
+    table { width: 100%; border-collapse: collapse; margin-top: 18px; font-size: 14px; }
     th {
       padding: 8px 4px;
       border-bottom: 1px solid #dcf2e3;
@@ -314,11 +323,8 @@ app.whenReady().then(() => {
       letter-spacing: 0.04em;
       color: #22c55e;
     }
-    td {
-      padding: 8px 4px;
-      border-bottom: 1px solid #f0fdf4;
-      color: #14532d;
-    }
+    td { padding: 8px 4px; border-bottom: 1px solid #f0fdf4; color: #14532d; }
+    tr { break-inside: avoid; }
     th.num, td.num { text-align: right; }
     td.bold { font-weight: 600; }
     .total {
@@ -333,34 +339,54 @@ app.whenReady().then(() => {
       color: #14532d;
     }
     .total span:last-child { color: #15803d; }
-    .footer {
-      margin-top: 20px;
-      text-align: center;
-      font-size: 12px;
-      color: #4ade80;
-    }
+    .footer { margin-top: 20px; text-align: center; font-size: 12px; color: #4ade80; }
+
+    /* Narrow paper (receipts) */
+    .sheet.narrow h2 { font-size: 18px; }
+    .sheet.narrow .top { flex-direction: column; gap: 8px; }
+    .sheet.narrow .meta { text-align: left; }
+    .sheet.narrow table { font-size: 12px; margin-top: 12px; }
+    .sheet.narrow th, .sheet.narrow td { padding: 4px 2px; }
+    .sheet.narrow .total { font-size: 15px; margin-top: 12px; padding-top: 10px; }
+    .sheet.narrow .footer { margin-top: 12px; font-size: 11px; }
+
     @media print {
       .toolbar { display: none !important; }
-      body { background: #ffffff !important; }
+      html, body { background: #ffffff !important; }
       .sheet {
         margin: 0 !important;
-        padding: 0 !important;
+        width: 100% !important;
         box-shadow: none !important;
         border-radius: 0 !important;
-        max-width: none !important;
       }
     }
   </style>
 </head>
 <body>
   <div class="toolbar">
-    <span class="toolbar-note">A4 Print Preview (1 Page)</span>
+    <div class="left">
+      <label>Paper size
+        <select id="size">
+          <option value="a4">A4 (210 × 297 mm)</option>
+          <option value="a5">A5 (148 × 210 mm)</option>
+          <option value="r80">Receipt 80 mm</option>
+          <option value="r58">Receipt 58 mm</option>
+          <option value="custom">Custom…</option>
+        </select>
+      </label>
+      <span id="custom" class="custom" style="display:none">
+        <label>Width (mm) <input id="cw" type="number" min="40" max="400" step="1" /></label>
+        <label>Height (mm, 0 = fit bill) <input id="ch" type="number" min="0" max="600" step="1" /></label>
+      </span>
+      <span id="info" class="toolbar-note"></span>
+    </div>
     <div class="toolbar-actions">
-      <button class="secondary" onclick="window.close()">Close</button>
-      <button onclick="window.print()">Print A4</button>
+      <span id="status"></span>
+      <button class="secondary" id="closeBtn">Close</button>
+      <button id="printBtn">Print</button>
     </div>
   </div>
-  <div class="sheet">
+  <div class="sheet" id="sheet">
     <div class="top">
       <div>
         <h2>Himanshu Stationery</h2>
@@ -394,6 +420,88 @@ app.whenReady().then(() => {
     </div>
     <div class="footer">Thank you for shopping with Himanshu Stationery.</div>
   </div>
+
+  <script>
+    var PREFS = ${prefsJson};
+    var SIZES = {
+      a4: { w: 210, h: 297, m: 10 },
+      a5: { w: 148, h: 210, m: 8 },
+      r80: { w: 80, h: 0, m: 3 },
+      r58: { w: 58, h: 0, m: 2 },
+      custom: { w: 0, h: 0, m: 4 }
+    };
+    function $(id) { return document.getElementById(id); }
+    var sheet = $("sheet");
+
+    function clamp(v, min, max, d) {
+      v = Number(v);
+      if (!isFinite(v)) return d;
+      return Math.min(max, Math.max(min, v));
+    }
+
+    function current() {
+      var key = $("size").value;
+      var base = SIZES[key];
+      var w = base.w, h = base.h;
+      if (key === "custom") {
+        w = clamp($("cw").value, 40, 400, 80);
+        var hv = Number($("ch").value);
+        h = !isFinite(hv) || hv <= 0 ? 0 : clamp(hv, 60, 600, 0);
+      }
+      return { key: key, w: w, h: h, m: base.m };
+    }
+
+    function apply() {
+      var c = current();
+      var root = document.documentElement.style;
+      root.setProperty("--w", c.w + "mm");
+      root.setProperty("--m", c.m + "mm");
+      sheet.classList.toggle("narrow", c.w < 120);
+      $("custom").style.display = c.key === "custom" ? "flex" : "none";
+      var h = c.h;
+      if (!h) {
+        // Fit the page to the bill, with 2 mm spare so it never spills onto a second page.
+        h = Math.max(60, Math.ceil(sheet.getBoundingClientRect().height * 25.4 / 96) + 2);
+      }
+      c.h = h;
+      $("pagestyle").textContent = "@page { size: " + c.w + "mm " + h + "mm; margin: 0; }";
+      $("info").textContent = c.w + " × " + h + " mm";
+      return c;
+    }
+
+    function save() {
+      if (!window.printApi) return;
+      var hv = Number($("ch").value);
+      window.printApi.saveSize({
+        size: $("size").value,
+        customW: Number($("cw").value),
+        customH: isFinite(hv) ? hv : 0
+      });
+    }
+
+    $("size").value = PREFS.size;
+    $("cw").value = PREFS.customW;
+    $("ch").value = PREFS.customH;
+    apply();
+    window.addEventListener("load", apply);
+
+    function onChange() { apply(); save(); }
+    $("size").addEventListener("change", onChange);
+    $("cw").addEventListener("input", onChange);
+    $("ch").addEventListener("input", onChange);
+
+    $("closeBtn").addEventListener("click", function () { window.close(); });
+    $("printBtn").addEventListener("click", function () {
+      var c = apply();
+      $("status").textContent = "";
+      if (!window.printApi) { window.print(); return; }
+      window.printApi.print({ key: c.key, w: c.w, h: c.h }).then(function (res) {
+        if (res && !res.ok && res.error && !/cancel/i.test(res.error)) {
+          $("status").textContent = "Print failed: " + res.error;
+        }
+      });
+    });
+  </script>
 </body>
 </html>`;
 
