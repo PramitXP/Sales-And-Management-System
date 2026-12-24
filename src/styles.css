@@ -43,16 +43,44 @@ body {
 }
 
 @media print {
-  body * {
-    visibility: hidden;
+  @page {
+    margin: 10mm;
   }
-  .fixed.inset-0 {
-    visibility: visible;
-    position: absolute;
-    inset: 0;
-    background: white;
+
+  html,
+  body {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
   }
-  .fixed.inset-0 * {
-    visibility: visible;
+
+  #root {
+    display: none !important;
+  }
+
+  #print-root {
+    display: block !important;
+  }
+
+  .invoice-print-overlay {
+    position: static !important;
+    display: block !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .invoice-print-sheet {
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

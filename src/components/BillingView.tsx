@@ -1,9 +1,19 @@
 import { useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { CheckCircle2, Minus, Plus, Printer, Receipt, Search, ShoppingCart, Trash2 } from "lucide-react";
 import type { Item, Sale } from "@/types";
 import { useStore } from "@/store/useStore";
 import { formatNPR } from "@/lib/format";
 import { EmptyState } from "@/components/InventoryView";
+
+type StationeryPrintApi = {
+  stationeryAPI?: {
+    openPrintPreview?: (
+      sale: Sale,
+      settings: unknown
+    ) => Promise<{ ok: boolean; error?: string }>;
+  };
+};
 
 export function BillingView({
   onToast,
@@ -316,12 +326,42 @@ export function BillingView({
   );
 }
 
-export function InvoiceModal({ sale, onClose }: { sale: Sale; onClose: () => void }) {
+export function InvoiceModal({
+  sale,
+  onClose,
+  onToast,
+}: {
+  sale: Sale;
+  onClose: () => void;
+  onToast?: (msg: string, type: "success" | "error") => void;
+}) {
   const { settings } = useStore().data;
+  const [printing, setPrinting] = useState(false);
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-green-900/60 p-4">
-      <div className="max-h-full w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-8 shadow-xl print:max-h-none print:overflow-visible print:shadow-none">
+  const target =
+    typeof document !== "undefined"
+      ? document.getElementById("print-root") ?? document.body
+      : null;
+
+  async function handlePrint() {
+    if (printing) return;
+    setPrinting(true);
+    try {
+      const api = (window as unknown as StationeryPrintApi).stationeryAPI;
+      if (api?.openPrintPreview) {
+        const res = await api.openPrintPreview(sale, settings);
+        if (res.ok) return;
+        onToast?.(res.error ?? "Could not open print preview.", "error");
+      }
+      window.print();
+    } finally {
+      setPrinting(false);
+    }
+  }
+
+  const content = (
+    <div className="invoice-print-overlay fixed inset-0 z-50 flex items-center justify-center bg-green-900/60 p-4">
+      <div className="invoice-print-sheet max-h-full w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-8 shadow-xl print:max-h-none print:overflow-visible print:shadow-none">
         <div className="flex items-start justify-between border-b border-green-100 pb-4">
           <div>
             <h2 className="font-serif text-2xl font-bold text-green-900">Himanshu Stationery</h2>
@@ -348,7 +388,7 @@ export function InvoiceModal({ sale, onClose }: { sale: Sale; onClose: () => voi
           <p className="font-semibold text-green-900">{sale.customerName}</p>
         </div>
 
-        <table className="mt-6 w-full border-collapse text-sm">
+        <table className="mt-4 w-full border-collapse text-sm">
           <thead>
             <tr className="border-b border-green-100 text-left text-xs uppercase tracking-wide text-green-500">
               <th className="py-2 font-semibold">Item</th>
@@ -378,18 +418,21 @@ export function InvoiceModal({ sale, onClose }: { sale: Sale; onClose: () => voi
           </span>
         </div>
 
-        <p className="mt-6 text-center text-xs text-green-400">
+        <p className="mt-4 text-center text-xs text-green-400">
           Thank you for shopping with Himanshu Stationery.
         </p>
 
         <div className="mt-6 flex justify-end gap-2 print:hidden">
           <button
-            onClick={() => window.print()}
-            className="flex items-center gap-2 rounded-lg border border-green-200 px-4 py-2 text-sm font-medium text-green-700 transition-colors hover:bg-green-50"
+            type="button"
+            disabled={printing}
+            onClick={handlePrint}
+            className="flex items-center gap-2 rounded-lg border border-green-200 px-4 py-2 text-sm font-medium text-green-700 transition-colors hover:bg-green-50 disabled:opacity-50"
           >
-            <Printer className="h-4 w-4" /> Print
+            <Printer className="h-4 w-4" /> {printing ? "Opening..." : "Print"}
           </button>
           <button
+            type="button"
             onClick={onClose}
             className="flex items-center gap-2 rounded-lg bg-gradient-to-r from-green-400 to-lime-400 px-4 py-2 text-sm font-semibold text-green-950 transition-all hover:from-green-500 hover:to-lime-500"
           >
@@ -399,4 +442,6 @@ export function InvoiceModal({ sale, onClose }: { sale: Sale; onClose: () => voi
       </div>
     </div>
   );
+
+  return target ? createPortal(content, target) : content;
 }
