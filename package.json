@@ -1,6 +1,6 @@
 {
   "name": "himanshu-stationery",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "main": "electron/main.js",
   "description": "Himanshu Stationery - Inventory & Billing",
   "author": "Himanshu",
