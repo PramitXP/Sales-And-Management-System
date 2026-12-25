@@ -7,5 +7,6 @@ contextBridge.exposeInMainWorld("stationeryAPI", {
   backupExport: () => ipcRenderer.invoke("backup:export"),
   backupImport: () => ipcRenderer.invoke("backup:import"),
   openPrintPreview: (sale, settings) => ipcRenderer.invoke("print:open-preview", sale, settings),
+  openInventoryReport: (payload) => ipcRenderer.invoke("print:open-inventory", payload),
   openStatement: (payload) => ipcRenderer.invoke("print:open-statement", payload),
 });

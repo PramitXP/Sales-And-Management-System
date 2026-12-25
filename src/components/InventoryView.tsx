@@ -5,6 +5,7 @@ import {
   Package,
   Pencil,
   Plus,
+  Printer,
   Search,
   ShoppingCart,
   Trash2,
@@ -21,6 +22,12 @@ import {
   isWholeUnit,
   normalizeUnit,
 } from "@/lib/format";
+
+type InventoryPrintApi = {
+  stationeryAPI?: {
+    openInventoryReport?: (payload: unknown) => Promise<{ ok: boolean; error?: string }>;
+  };
+};
 
 interface FormState {
   name: string;
@@ -109,6 +116,26 @@ export function InventoryView({ onToast }: { onToast: (msg: string, type: "succe
     setForm(EMPTY_FORM);
   }
 
+  async function printList() {
+    const api = (window as unknown as InventoryPrintApi).stationeryAPI;
+    if (!api?.openInventoryReport) {
+      onToast("Printing the list is only available in the desktop app.", "error");
+      return;
+    }
+    const q = search.trim();
+    const res = await api.openInventoryReport({
+      label: filter === "all" && !q ? "All items" : "Filtered list",
+      rangeText: [filter === "all" ? "All categories" : filter, q ? `search "${q}"` : ""]
+        .filter(Boolean)
+        .join(", "),
+      panNumber: settings.panNumber,
+      lowStockThreshold: settings.lowStockThreshold,
+      generatedAt: new Date().toISOString(),
+      items: filtered,
+    });
+    if (!res.ok) onToast(res.error ?? "Could not open the inventory list.", "error");
+  }
+
   function handleDelete(item: Item) {
     if (!window.confirm(`Delete "${item.name}"? This cannot be undone.`)) return;
     store.deleteItem(item.id);
@@ -167,6 +194,14 @@ export function InventoryView({ onToast }: { onToast: (msg: string, type: "succe
                 </option>
               ))}
             </select>
+            <button
+              onClick={printList}
+              disabled={filtered.length === 0}
+              title="Print the items shown below (name, quantity, price)"
+              className="flex items-center gap-2 rounded-lg border border-green-200 bg-white px-4 py-2 text-sm font-medium text-green-700 transition-colors hover:bg-green-100 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Printer className="h-4 w-4" /> Print List
+            </button>
             <button
               onClick={openAdd}
               className="flex items-center gap-2 rounded-lg bg-gradient-to-r from-green-400 to-lime-400 px-4 py-2 text-sm font-semibold text-green-950 shadow-sm transition-all hover:from-green-500 hover:to-lime-500"

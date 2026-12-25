@@ -1,7 +1,7 @@
 const { app, BrowserWindow, ipcMain, dialog } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
-const { buildStatementHtml } = require("./statement.js");
+const { buildStatementHtml, buildInventoryHtml } = require("./statement.js");
 
 const devUrl = process.env.VITE_DEV_SERVER_URL;
 
@@ -236,6 +236,34 @@ app.whenReady().then(() => {
     } catch (err) {
       win.destroy();
       return { ok: false, error: "Could not open the statement." };
+    }
+  });
+
+  // Opens the A4 inventory list (item name, quantity, price, value) in its own print window.
+  ipcMain.handle("print:open-inventory", async (event, payload) => {
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    const win = new BrowserWindow({
+      width: 940,
+      height: 960,
+      parent: parent || undefined,
+      title: "Inventory List",
+      icon: path.join(__dirname, "..", "assets", "HimanshuStationery.png"),
+      autoHideMenuBar: true,
+      webPreferences: {
+        preload: path.join(__dirname, "print-preload.js"),
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+      },
+    });
+    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    try {
+      const html = buildInventoryHtml(payload);
+      await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+      return { ok: true };
+    } catch (err) {
+      win.destroy();
+      return { ok: false, error: "Could not open the inventory list." };
     }
   });
 
