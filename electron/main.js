@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, dialog } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
+const { buildStatementHtml } = require("./statement.js");
 
 const devUrl = process.env.VITE_DEV_SERVER_URL;
 
@@ -75,6 +76,16 @@ function escapeHtml(value) {
 function formatNprPlain(amount) {
   const num = Number(amount) || 0;
   return `NPR ${num.toFixed(2)}`;
+}
+
+function formatQtyPlain(qty, unit) {
+  const n = Math.round((Number(qty) + Number.EPSILON) * 1000) / 1000;
+  return unit && unit !== "pcs" ? `${n} ${unit}` : String(n);
+}
+
+function formatPricePlain(price, unit) {
+  const base = formatNprPlain(price);
+  return unit && unit !== "pcs" ? `${base}/${unit}` : base;
 }
 
 function formatDatePlain(iso) {
@@ -200,6 +211,34 @@ app.whenReady().then(() => {
       })
   );
 
+  // Opens a bank-style sales statement (A4) in its own print window.
+  ipcMain.handle("print:open-statement", async (event, payload) => {
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    const win = new BrowserWindow({
+      width: 940,
+      height: 960,
+      parent: parent || undefined,
+      title: `Sales Statement - ${payload?.rangeText ?? ""}`,
+      icon: path.join(__dirname, "..", "assets", "HimanshuStationery.png"),
+      autoHideMenuBar: true,
+      webPreferences: {
+        preload: path.join(__dirname, "print-preload.js"),
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+      },
+    });
+    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    try {
+      const html = buildStatementHtml(payload);
+      await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+      return { ok: true };
+    } catch (err) {
+      win.destroy();
+      return { ok: false, error: "Could not open the statement." };
+    }
+  });
+
   ipcMain.handle("print:open-preview", async (event, sale, settings) => {
     const parent = BrowserWindow.fromWebContents(event.sender);
     const prefs = readPrintPrefs();
@@ -226,8 +265,8 @@ app.whenReady().then(() => {
         (l) => `
         <tr>
           <td>${escapeHtml(l.name)}</td>
-          <td class="num">${escapeHtml(formatNprPlain(l.price))}</td>
-          <td class="num">${escapeHtml(String(l.quantity))}</td>
+          <td class="num">${escapeHtml(formatPricePlain(l.price, l.unit))}</td>
+          <td class="num">${escapeHtml(formatQtyPlain(l.quantity, l.unit))}</td>
           <td class="num bold">${escapeHtml(formatNprPlain(l.lineTotal))}</td>
         </tr>`
       )

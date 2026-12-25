@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
-import { CalendarDays, ChevronRight, Receipt, Search, Trash2 } from "lucide-react";
+import { CalendarDays, ChevronRight, Printer, Receipt, Search, Trash2 } from "lucide-react";
 import type { Sale } from "@/types";
 import { useStore } from "@/store/useStore";
-import { formatDate, formatNPR } from "@/lib/format";
+import { formatDate, formatNPR, formatQty, roundQty } from "@/lib/format";
 import { EmptyState } from "@/components/InventoryView";
 import { InvoiceModal } from "@/components/BillingView";
 
@@ -62,6 +62,15 @@ function periodLabel(period: Period, key: string): string {
   return key;
 }
 
+type StatementApi = {
+  stationeryAPI?: {
+    openStatement?: (payload: unknown) => Promise<{ ok: boolean; error?: string }>;
+  };
+};
+
+// Total quantity on a sale (units may be mixed, so this is a rough count).
+const qtyOf = (sale: Sale) => roundQty(sale.lines.reduce((n, l) => n + l.quantity, 0));
+
 interface Totals {
   revenue: number;
   bills: number;
@@ -96,11 +105,38 @@ export function SalesHistoryView({
   }, [sales, from, to, billQuery, invalidRange]);
 
   const filtering = Boolean(from || to || billQuery.trim());
+
+  async function printStatement(label: string, rangeText: string, list: Sale[]) {
+    const api = (window as unknown as StatementApi).stationeryAPI;
+    if (!api?.openStatement) {
+      onToast?.("Statement printing is only available in the desktop app.", "error");
+      return;
+    }
+    const res = await api.openStatement({
+      label,
+      rangeText,
+      panNumber: store.data.settings.panNumber,
+      generatedAt: new Date().toISOString(),
+      sales: list,
+    });
+    if (!res.ok) onToast?.(res.error ?? "Could not open the statement.", "error");
+  }
+
+  function printPeriod(key: string) {
+    const list = sales.filter((s) => periodKey(period, localDay(s.date)) === key);
+    const label = PERIODS.find((p) => p.id === period)?.label ?? "";
+    void printStatement(`${label} statement`, periodLabel(period, key), list);
+  }
+
+  function printFiltered() {
+    const rangeText =
+      from || to
+        ? `${from ? shortDate(from) : "Beginning"} – ${to ? shortDate(to) : "Today"}`
+        : "All sales";
+    void printStatement(billQuery.trim() ? `Search: ${billQuery.trim()}` : "Custom statement", rangeText, filtered);
+  }
   const totalRevenue = filtered.reduce((s, sale) => s + sale.grandTotal, 0);
-  const itemsSold = filtered.reduce(
-    (s, sale) => s + sale.lines.reduce((n, l) => n + l.quantity, 0),
-    0
-  );
+  const itemsSold = roundQty(filtered.reduce((s, sale) => s + qtyOf(sale), 0));
 
   // Revenue grouped by day / week / month / year, built from all saved sales.
   const grouped = useMemo(() => {
@@ -112,7 +148,7 @@ export function SalesHistoryView({
         const t = map.get(key) ?? { revenue: 0, bills: 0, items: 0 };
         t.revenue += sale.grandTotal;
         t.bills += 1;
-        t.items += sale.lines.reduce((n, l) => n + l.quantity, 0);
+        t.items = roundQty(t.items + qtyOf(sale));
         map.set(key, t);
       }
       result[p.id] = map;
@@ -136,9 +172,9 @@ export function SalesHistoryView({
   const maxRevenue = rows.reduce((m, [, t]) => Math.max(m, t.revenue), 0);
 
   function handleDelete(sale: Sale) {
-    const units = sale.lines.reduce((n, l) => n + l.quantity, 0);
+    const summary = sale.lines.map((l) => `${formatQty(l.quantity, l.unit)} × ${l.name}`).join("\n");
     const ok = window.confirm(
-      `Delete bill ${sale.billNumber}?\n\n${units} item${units === 1 ? "" : "s"} will be returned to stock. This cannot be undone.`
+      `Delete bill ${sale.billNumber}?\n\n${summary}\n\nThese will be returned to stock. This cannot be undone.`
     );
     if (!ok) return;
     const result = store.deleteSale(sale.id);
@@ -168,7 +204,7 @@ export function SalesHistoryView({
         </div>
         <div className="rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-500 p-5 text-white shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wide text-emerald-50">Items Sold</p>
-          <p className="mt-1 font-serif text-2xl font-bold text-white">{itemsSold}</p>
+          <p className="mt-1 font-serif text-2xl font-bold text-white">{formatQty(itemsSold)}</p>
         </div>
       </div>
 
@@ -191,7 +227,7 @@ export function SalesHistoryView({
               <p className="text-xs font-semibold uppercase tracking-wide text-green-500">{label}</p>
               <p className="mt-1 font-serif text-xl font-bold text-green-900">{formatNPR(t.revenue)}</p>
               <p className="text-xs text-green-500">
-                {t.bills} bill{t.bills === 1 ? "" : "s"} · {t.items} item{t.items === 1 ? "" : "s"}
+                {t.bills} bill{t.bills === 1 ? "" : "s"} · {formatQty(t.items)} sold
               </p>
             </div>
           ))}
@@ -223,13 +259,14 @@ export function SalesHistoryView({
           </div>
         ) : (
           <div className="mt-4 max-h-96 overflow-auto rounded-xl border border-green-100">
-            <table className="w-full min-w-[32rem] border-collapse text-sm">
+            <table className="w-full min-w-[40rem] border-collapse text-sm">
               <thead className="sticky top-0 bg-green-50">
                 <tr className="text-left text-xs uppercase tracking-wide text-green-500">
                   <th className="px-4 py-3 font-semibold">Period</th>
                   <th className="px-4 py-3 text-right font-semibold">Bills</th>
                   <th className="px-4 py-3 text-right font-semibold">Items</th>
                   <th className="px-4 py-3 text-right font-semibold">Revenue</th>
+                  <th className="px-4 py-3 text-right font-semibold">Statement</th>
                 </tr>
               </thead>
               <tbody>
@@ -237,7 +274,7 @@ export function SalesHistoryView({
                   <tr key={key} className="border-t border-green-50 hover:bg-green-50">
                     <td className="px-4 py-3 font-medium text-green-900">{periodLabel(period, key)}</td>
                     <td className="px-4 py-3 text-right text-green-700">{t.bills}</td>
-                    <td className="px-4 py-3 text-right text-green-700">{t.items}</td>
+                    <td className="px-4 py-3 text-right text-green-700">{formatQty(t.items)}</td>
                     <td className="px-4 py-3 text-right">
                       <span className="font-semibold text-green-900">{formatNPR(t.revenue)}</span>
                       <div className="ml-auto mt-1 h-1.5 w-28 overflow-hidden rounded-full bg-green-100">
@@ -246,6 +283,15 @@ export function SalesHistoryView({
                           style={{ width: `${maxRevenue ? (t.revenue / maxRevenue) * 100 : 0}%` }}
                         />
                       </div>
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <button
+                        onClick={() => printPeriod(key)}
+                        title="Print statement for this period"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-green-200 bg-white px-3 py-1.5 text-xs font-semibold text-green-700 transition-colors hover:bg-green-100"
+                      >
+                        <Printer className="h-3.5 w-3.5" /> Print
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -318,6 +364,14 @@ export function SalesHistoryView({
                 Clear filters
               </button>
             )}
+            <button
+              onClick={printFiltered}
+              disabled={filtered.length === 0}
+              title="Print a statement of the sales shown below"
+              className="flex items-center gap-1.5 rounded-lg border border-green-200 bg-white px-4 py-2 text-sm font-medium text-green-700 transition-colors hover:bg-green-100 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Printer className="h-4 w-4" /> Print statement
+            </button>
             <p className="mb-2 ml-auto text-xs text-green-500">
               Showing {filtered.length} of {sales.length} sale{sales.length === 1 ? "" : "s"}
             </p>
@@ -364,7 +418,7 @@ export function SalesHistoryView({
                     <div className="text-right">
                       <p className="font-semibold text-green-700">{formatNPR(sale.grandTotal)}</p>
                       <p className="text-xs text-green-500">
-                        {sale.lines.reduce((n, l) => n + l.quantity, 0)} items
+                        {sale.lines.length} line{sale.lines.length === 1 ? "" : "s"}
                       </p>
                     </div>
                     <ChevronRight className="h-5 w-5 text-green-400" />

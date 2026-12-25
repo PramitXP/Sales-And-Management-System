@@ -1,9 +1,17 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { CheckCircle2, Minus, Plus, Printer, Receipt, Search, ShoppingCart, Trash2 } from "lucide-react";
-import type { Item, Sale } from "@/types";
+import type { CartLine, Item, Sale } from "@/types";
 import { useStore } from "@/store/useStore";
-import { formatNPR } from "@/lib/format";
+import {
+  formatNPR,
+  formatPriceUnit,
+  formatQty,
+  isWholeUnit,
+  normalizeUnit,
+  roundMoney,
+  roundQty,
+} from "@/lib/format";
 import { EmptyState } from "@/components/InventoryView";
 
 type StationeryPrintApi = {
@@ -49,6 +57,9 @@ export function BillingView({
   }, [available, category, query, selectedId]);
 
   const grandTotal = store.cartTotal;
+  const selectedItem = items.find((i) => i.id === selectedId);
+  const selectedUnit = normalizeUnit(selectedItem?.unit);
+  const selectedWhole = isWholeUnit(selectedUnit);
 
   function pickItem(item: Item) {
     setSelectedId(item.id);
@@ -100,7 +111,7 @@ export function BillingView({
         <div className="rounded-2xl border border-green-100 bg-white p-6 shadow-sm">
           <h2 className="font-serif text-xl font-bold text-green-900">Add to Cart</h2>
           <p className="mt-1 text-sm text-green-500">
-            Choose a category, search for an item, and set the quantity. Stock is validated before adding.
+            Choose a category, search for an item, and set the quantity. Items sold by length or weight accept decimals (e.g. 2.5).
           </p>
           <div className="mt-5 grid gap-4 sm:grid-cols-4">
             <label className="block">
@@ -170,7 +181,7 @@ export function BillingView({
                         >
                           <span className="font-medium text-green-900">{i.name}</span>
                           <span className="whitespace-nowrap text-xs text-green-500">
-                            {formatNPR(i.price)} · {i.stock} in stock
+                            {formatPriceUnit(i.price, i.unit)} · {formatQty(i.stock, i.unit)} in stock
                           </span>
                         </button>
                       </li>
@@ -182,12 +193,12 @@ export function BillingView({
 
             <label className="block">
               <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-green-500">
-                Quantity
+                {selectedItem && selectedUnit !== "pcs" ? `Quantity (${selectedUnit})` : "Quantity"}
               </span>
               <input
                 type="number"
-                min="1"
-                step="1"
+                min={selectedWhole ? "1" : "0.001"}
+                step={selectedWhole ? "1" : "any"}
                 value={quantity}
                 onChange={(e) => setQuantity(e.target.value)}
                 className="w-full rounded-lg border border-green-200 bg-white px-3 py-2 text-sm outline-none focus:border-green-500"
@@ -232,7 +243,7 @@ export function BillingView({
                   <tr className="border-b border-green-100 text-left text-xs uppercase tracking-wide text-green-500">
                     <th className="px-3 py-3 font-semibold">Item</th>
                     <th className="px-3 py-3 text-right font-semibold">Price</th>
-                    <th className="px-3 py-3 text-center font-semibold">Qty</th>
+                    <th className="px-3 py-3 text-center font-semibold">Quantity</th>
                     <th className="px-3 py-3 text-right font-semibold">Line Total</th>
                     <th className="px-3 py-3" />
                   </tr>
@@ -241,34 +252,12 @@ export function BillingView({
                   {cart.map((line) => (
                     <tr key={line.itemId} className="border-b border-green-50">
                       <td className="px-3 py-3 font-medium text-green-900">{line.name}</td>
-                      <td className="px-3 py-3 text-right text-green-700">{formatNPR(line.price)}</td>
+                      <td className="whitespace-nowrap px-3 py-3 text-right text-green-700">{formatPriceUnit(line.price, line.unit)}</td>
                       <td className="px-3 py-3">
-                        <div className="flex items-center justify-center gap-1">
-                          <button
-                            onClick={() => {
-                              const r = store.updateCartQuantity(line.itemId, line.quantity - 1);
-                              if (!r.ok) onToast(r.error ?? "Invalid quantity.", "error");
-                            }}
-                            className="rounded-md border border-green-200 p-1 text-green-600 transition-colors hover:bg-green-100"
-                          >
-                            <Minus className="h-3.5 w-3.5" />
-                          </button>
-                          <span className="w-8 text-center font-semibold text-green-900">
-                            {line.quantity}
-                          </span>
-                          <button
-                            onClick={() => {
-                              const r = store.updateCartQuantity(line.itemId, line.quantity + 1);
-                              if (!r.ok) onToast(r.error ?? "Invalid quantity.", "error");
-                            }}
-                            className="rounded-md border border-green-200 p-1 text-green-600 transition-colors hover:bg-green-100"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
+                        <CartQty line={line} onToast={onToast} />
                       </td>
                       <td className="px-3 py-3 text-right font-semibold text-green-900">
-                        {formatNPR(line.price * line.quantity)}
+                        {formatNPR(roundMoney(line.price * line.quantity))}
                       </td>
                       <td className="px-3 py-3 text-right">
                         <button
@@ -295,7 +284,7 @@ export function BillingView({
           </div>
           <p className="mt-4 font-serif text-3xl font-bold text-white">{formatNPR(grandTotal)}</p>
           <p className="text-sm text-green-50">
-            {store.cartCount} item{store.cartCount === 1 ? "" : "s"} in cart
+            {cart.length} item{cart.length === 1 ? "" : "s"} in cart
           </p>
 
           <label className="mt-6 block">
@@ -322,6 +311,78 @@ export function BillingView({
           </p>
         </div>
       </div>
+    </div>
+  );
+}
+
+function CartQty({
+  line,
+  onToast,
+}: {
+  line: CartLine;
+  onToast: (msg: string, type: "success" | "error") => void;
+}) {
+  const store = useStore();
+  const whole = isWholeUnit(line.unit);
+  const unit = normalizeUnit(line.unit);
+  const step = whole ? 1 : 0.5;
+  const [draft, setDraft] = useState(String(line.quantity));
+
+  useEffect(() => {
+    setDraft(String(line.quantity));
+  }, [line.quantity]);
+
+  function apply(next: number) {
+    if (next <= 0) {
+      store.removeFromCart(line.itemId);
+      return;
+    }
+    const r = store.updateCartQuantity(line.itemId, roundQty(next));
+    if (!r.ok) {
+      onToast(r.error ?? "Invalid quantity.", "error");
+      setDraft(String(line.quantity));
+    }
+  }
+
+  function commit() {
+    const n = Number(draft);
+    if (draft.trim() === "" || !Number.isFinite(n)) {
+      setDraft(String(line.quantity));
+      return;
+    }
+    if (n !== line.quantity) apply(n);
+  }
+
+  return (
+    <div className="flex items-center justify-center gap-1">
+      <button
+        type="button"
+        onClick={() => apply(line.quantity - step)}
+        className="rounded-md border border-green-200 p-1 text-green-600 transition-colors hover:bg-green-100"
+      >
+        <Minus className="h-3.5 w-3.5" />
+      </button>
+      <input
+        type="number"
+        min="0"
+        step={whole ? "1" : "any"}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+        }}
+        aria-label={`Quantity of ${line.name}`}
+        className="w-20 rounded-md border border-green-200 px-2 py-1 text-center font-semibold text-green-900 outline-none focus:border-green-500"
+      />
+      {unit !== "pcs" && <span className="w-8 text-xs text-green-500">{unit}</span>}
+      <button
+        type="button"
+        onClick={() => apply(line.quantity + step)}
+        className="rounded-md border border-green-200 p-1 text-green-600 transition-colors hover:bg-green-100"
+      >
+        <Plus className="h-3.5 w-3.5" />
+      </button>
     </div>
   );
 }
@@ -401,8 +462,8 @@ export function InvoiceModal({
             {sale.lines.map((l) => (
               <tr key={l.itemId} className="border-b border-green-50">
                 <td className="py-2 text-green-900">{l.name}</td>
-                <td className="py-2 text-right text-green-700">{formatNPR(l.price)}</td>
-                <td className="py-2 text-right text-green-700">{l.quantity}</td>
+                <td className="whitespace-nowrap py-2 text-right text-green-700">{formatPriceUnit(l.price, l.unit)}</td>
+                <td className="whitespace-nowrap py-2 text-right text-green-700">{formatQty(l.quantity, l.unit)}</td>
                 <td className="py-2 text-right font-semibold text-green-900">
                   {formatNPR(l.lineTotal)}
                 </td>

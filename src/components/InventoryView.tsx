@@ -12,17 +12,26 @@ import {
 } from "lucide-react";
 import type { Item } from "@/types";
 import { useStore } from "@/store/useStore";
-import { formatNPR, formatNumber } from "@/lib/format";
+import {
+  UNITS,
+  formatNPR,
+  formatNumber,
+  formatPriceUnit,
+  formatQty,
+  isWholeUnit,
+  normalizeUnit,
+} from "@/lib/format";
 
 interface FormState {
   name: string;
   category: string;
   price: string;
+  unit: string;
   stock: string;
   sku: string;
 }
 
-const EMPTY_FORM: FormState = { name: "", category: "", price: "", stock: "", sku: "" };
+const EMPTY_FORM: FormState = { name: "", category: "", price: "", unit: "pcs", stock: "", sku: "" };
 
 export function InventoryView({ onToast }: { onToast: (msg: string, type: "success" | "error") => void }) {
   const store = useStore();
@@ -50,6 +59,8 @@ export function InventoryView({ onToast }: { onToast: (msg: string, type: "succe
     [items, settings.lowStockThreshold]
   );
 
+  const formWhole = isWholeUnit(form.unit);
+
   function openAdd() {
     setForm({ ...EMPTY_FORM, category: categories[0] ?? "" });
     setEditingId(null);
@@ -61,6 +72,7 @@ export function InventoryView({ onToast }: { onToast: (msg: string, type: "succe
       name: item.name,
       category: item.category,
       price: String(item.price),
+      unit: normalizeUnit(item.unit),
       stock: String(item.stock),
       sku: item.sku ?? "",
     });
@@ -74,6 +86,7 @@ export function InventoryView({ onToast }: { onToast: (msg: string, type: "succe
       name: form.name,
       category: form.category,
       price: Number(form.price),
+      unit: form.unit,
       stock: Number(form.stock),
       sku: form.sku.trim() || undefined,
     };
@@ -81,8 +94,8 @@ export function InventoryView({ onToast }: { onToast: (msg: string, type: "succe
       onToast("Price must be a valid number.", "error");
       return;
     }
-    if (form.stock === "" || Number.isNaN(payload.stock)) {
-      onToast("Stock must be a valid whole number.", "error");
+    if (form.stock.trim() === "" || Number.isNaN(payload.stock)) {
+      onToast("Quantity must be a valid number.", "error");
       return;
     }
     const result = editingId ? store.updateItem(editingId, payload) : store.addItem(payload);
@@ -104,8 +117,8 @@ export function InventoryView({ onToast }: { onToast: (msg: string, type: "succe
 
   function quickAdd(item: Item) {
     const qty = Number(qtyById[item.id] ?? "1");
-    if (!Number.isInteger(qty) || qty < 1) {
-      onToast("Enter a whole quantity of 1 or more.", "error");
+    if (!Number.isFinite(qty) || qty <= 0) {
+      onToast("Enter a quantity greater than 0.", "error");
       return;
     }
     const result = store.addToCart(item.id, qty);
@@ -113,7 +126,11 @@ export function InventoryView({ onToast }: { onToast: (msg: string, type: "succe
       onToast(result.error ?? "Could not add item.", "error");
       return;
     }
-    onToast(`${qty} × ${item.name} added to cart.`, "success");
+    const unit = normalizeUnit(item.unit);
+    onToast(
+      `${unit === "pcs" ? qty : formatQty(qty, unit)} × ${item.name} added to cart.`,
+      "success"
+    );
     setQtyById((prev) => ({ ...prev, [item.id]: "1" }));
   }
 
@@ -160,7 +177,7 @@ export function InventoryView({ onToast }: { onToast: (msg: string, type: "succe
         </div>
 
         {showForm && (
-          <form onSubmit={submit} className="mt-6 grid gap-4 rounded-xl border border-green-100 bg-gradient-to-br from-green-50 to-lime-50 p-5 sm:grid-cols-2 lg:grid-cols-5">
+          <form onSubmit={submit} className="mt-6 grid gap-4 rounded-xl border border-green-100 bg-gradient-to-br from-green-50 to-lime-50 p-5 sm:grid-cols-2 lg:grid-cols-6">
             <Field label="Name">
               <input
                 value={form.name}
@@ -183,7 +200,20 @@ export function InventoryView({ onToast }: { onToast: (msg: string, type: "succe
                 ))}
               </select>
             </Field>
-            <Field label="Price (NPR)">
+            <Field label="Unit">
+              <select
+                value={form.unit}
+                onChange={(e) => setForm({ ...form, unit: e.target.value })}
+                className="w-full rounded-lg border border-green-200 bg-white px-3 py-2 text-sm outline-none focus:border-green-500"
+              >
+                {UNITS.map((u) => (
+                  <option key={u.value} value={u.value}>
+                    {u.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label={form.unit === "pcs" ? "Price (NPR)" : `Price (NPR / ${form.unit})`}>
               <input
                 type="number"
                 min="0"
@@ -194,15 +224,15 @@ export function InventoryView({ onToast }: { onToast: (msg: string, type: "succe
                 placeholder="0.00"
               />
             </Field>
-            <Field label="Stock">
+            <Field label={form.unit === "pcs" ? "Quantity" : `Quantity (${form.unit})`}>
               <input
                 type="number"
                 min="0"
-                step="1"
+                step={formWhole ? "1" : "any"}
                 value={form.stock}
                 onChange={(e) => setForm({ ...form, stock: e.target.value })}
                 className="w-full rounded-lg border border-green-200 bg-white px-3 py-2 text-sm outline-none focus:border-green-500"
-                placeholder="0"
+                placeholder={formWhole ? "0" : "0.000"}
               />
             </Field>
             <Field label="SKU (optional)">
@@ -213,7 +243,12 @@ export function InventoryView({ onToast }: { onToast: (msg: string, type: "succe
                 placeholder="SKU-001"
               />
             </Field>
-            <div className="flex items-end gap-2 sm:col-span-2 lg:col-span-5">
+            <p className="text-xs text-green-500 sm:col-span-2 lg:col-span-6">
+              {formWhole
+                ? "This unit is counted in whole numbers."
+                : "This unit can have decimals, up to 3 places (for example 2.5 or 0.75)."}
+            </p>
+            <div className="flex items-end gap-2 sm:col-span-2 lg:col-span-6">
               <button
                 type="submit"
                 className="rounded-lg bg-gradient-to-r from-green-400 to-lime-400 px-5 py-2 text-sm font-semibold text-green-950 shadow-sm transition-all hover:from-green-500 hover:to-lime-500"
@@ -240,7 +275,7 @@ export function InventoryView({ onToast }: { onToast: (msg: string, type: "succe
               title={items.length === 0 ? "No items yet" : "No matching items"}
               message={
                 items.length === 0
-                  ? "Add your first stationery item to start tracking inventory."
+                  ? "Add your first item to start tracking inventory."
                   : "Try a different search term or category filter."
               }
             />
@@ -252,13 +287,15 @@ export function InventoryView({ onToast }: { onToast: (msg: string, type: "succe
                   <th className="px-3 py-3 font-semibold">Category</th>
                   <th className="px-3 py-3 font-semibold">SKU</th>
                   <th className="px-3 py-3 text-right font-semibold">Price</th>
-                  <th className="px-3 py-3 text-right font-semibold">Stock</th>
+                  <th className="px-3 py-3 text-right font-semibold">Quantity</th>
                   <th className="px-3 py-3 text-right font-semibold">Value</th>
                   <th className="px-3 py-3 text-right font-semibold">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {filtered.map((item) => {
+                  const unit = normalizeUnit(item.unit);
+                  const whole = isWholeUnit(unit);
                   const low = item.stock <= settings.lowStockThreshold;
                   const outOfStock = item.stock <= 0;
                   return (
@@ -270,15 +307,17 @@ export function InventoryView({ onToast }: { onToast: (msg: string, type: "succe
                         </span>
                       </td>
                       <td className="px-3 py-3 text-green-500">{item.sku || "—"}</td>
-                      <td className="px-3 py-3 text-right text-green-800">{formatNPR(item.price)}</td>
+                      <td className="whitespace-nowrap px-3 py-3 text-right text-green-800">
+                        {formatPriceUnit(item.price, unit)}
+                      </td>
                       <td className="px-3 py-3 text-right">
                         <span
                           className={
-                            "rounded-full px-2.5 py-1 text-xs font-semibold " +
+                            "whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold " +
                             (low ? "bg-rose-100 text-rose-700" : "bg-green-100 text-green-700")
                           }
                         >
-                          {item.stock}
+                          {formatQty(item.stock, unit)}
                         </span>
                       </td>
                       <td className="px-3 py-3 text-right text-green-800">
@@ -288,18 +327,18 @@ export function InventoryView({ onToast }: { onToast: (msg: string, type: "succe
                         <div className="flex items-center justify-end gap-1">
                           <input
                             type="number"
-                            min="1"
+                            min={whole ? "1" : "0.001"}
                             max={item.stock}
-                            step="1"
+                            step={whole ? "1" : "any"}
                             value={qtyById[item.id] ?? "1"}
                             disabled={outOfStock}
                             onChange={(e) =>
                               setQtyById((prev) => ({ ...prev, [item.id]: e.target.value }))
                             }
                             onKeyDown={(e) => e.key === "Enter" && quickAdd(item)}
-                            title="Quantity"
+                            title={whole ? "Quantity" : `Quantity (${unit})`}
                             aria-label={`Quantity of ${item.name}`}
-                            className="w-16 rounded-lg border border-green-200 bg-white px-2 py-1.5 text-center text-xs font-semibold text-green-900 outline-none focus:border-green-500 disabled:cursor-not-allowed disabled:opacity-40"
+                            className="w-20 rounded-lg border border-green-200 bg-white px-2 py-1.5 text-center text-xs font-semibold text-green-900 outline-none focus:border-green-500 disabled:cursor-not-allowed disabled:opacity-40"
                           />
                           <button
                             onClick={() => quickAdd(item)}

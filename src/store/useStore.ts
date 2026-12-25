@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { AppData, CartLine, Item, Sale, SaleLine, Settings } from "@/types";
 import { DEFAULT_DATA, loadData, saveData } from "@/lib/storage";
-import { uid } from "@/lib/format";
+import { formatQty, normalizeUnit, qtyError, roundMoney, roundQty, uid } from "@/lib/format";
 
 interface StoreValue {
   data: AppData;
@@ -63,8 +63,8 @@ export function useStoreProvider(): StoreValue {
       if (duplicate) return "An item with this name already exists.";
       if (!item.category.trim()) return "Category is required.";
       if (!Number.isFinite(item.price) || item.price < 0) return "Price must be 0 or more.";
-      if (!Number.isInteger(item.stock) || item.stock < 0)
-        return "Stock must be a whole number of 0 or more.";
+      const qErr = qtyError(item.stock, item.unit, true);
+      if (qErr) return qErr;
       return null;
     },
     [data.items]
@@ -74,7 +74,13 @@ export function useStoreProvider(): StoreValue {
     (item: Omit<Item, "id">) => {
       const error = validateItem(item);
       if (error) return { ok: false, error };
-      const newItem: Item = { ...item, name: item.name.trim(), id: uid("item") };
+      const newItem: Item = {
+        ...item,
+        name: item.name.trim(),
+        unit: normalizeUnit(item.unit),
+        stock: roundQty(item.stock),
+        id: uid("item"),
+      };
       setData((d) => ({ ...d, items: [...d.items, newItem] }));
       return { ok: true };
     },
@@ -85,13 +91,18 @@ export function useStoreProvider(): StoreValue {
     (id: string, item: Omit<Item, "id">) => {
       const error = validateItem(item, id);
       if (error) return { ok: false, error };
+      const unit = normalizeUnit(item.unit);
       setData((d) => ({
         ...d,
-        items: d.items.map((i) => (i.id === id ? { ...item, name: item.name.trim(), id } : i)),
+        items: d.items.map((i) =>
+          i.id === id
+            ? { ...item, name: item.name.trim(), unit, stock: roundQty(item.stock), id }
+            : i
+        ),
       }));
       setCart((c) =>
         c.map((line) =>
-          line.itemId === id ? { ...line, name: item.name.trim(), price: item.price } : line
+          line.itemId === id ? { ...line, name: item.name.trim(), price: item.price, unit } : line
         )
       );
       return { ok: true };
@@ -128,17 +139,18 @@ export function useStoreProvider(): StoreValue {
     (itemId: string, quantity: number) => {
       const item = data.items.find((i) => i.id === itemId);
       if (!item) return { ok: false, error: "Item not found." };
-      if (!Number.isInteger(quantity) || quantity <= 0)
-        return { ok: false, error: "Quantity must be a whole number of 1 or more." };
+      const unit = normalizeUnit(item.unit);
+      const qErr = qtyError(quantity, unit);
+      if (qErr) return { ok: false, error: qErr };
       const existing = cart.find((l) => l.itemId === itemId);
-      const currentQty = existing ? existing.quantity : 0;
-      if (currentQty + quantity > item.stock)
-        return { ok: false, error: `Only ${item.stock} in stock for ${item.name}.` };
+      const next = roundQty((existing ? existing.quantity : 0) + quantity);
+      if (next > item.stock)
+        return { ok: false, error: `Only ${formatQty(item.stock, unit)} in stock for ${item.name}.` };
       setCart((c) => {
         if (existing) {
-          return c.map((l) => (l.itemId === itemId ? { ...l, quantity: l.quantity + quantity } : l));
+          return c.map((l) => (l.itemId === itemId ? { ...l, quantity: next } : l));
         }
-        return [...c, { itemId, name: item.name, price: item.price, quantity }];
+        return [...c, { itemId, name: item.name, price: item.price, unit, quantity: roundQty(quantity) }];
       });
       return { ok: true };
     },
@@ -149,11 +161,13 @@ export function useStoreProvider(): StoreValue {
     (itemId: string, quantity: number) => {
       const item = data.items.find((i) => i.id === itemId);
       if (!item) return { ok: false, error: "Item not found." };
-      if (!Number.isInteger(quantity) || quantity <= 0)
-        return { ok: false, error: "Quantity must be a whole number of 1 or more." };
-      if (quantity > item.stock)
-        return { ok: false, error: `Only ${item.stock} in stock for ${item.name}.` };
-      setCart((c) => c.map((l) => (l.itemId === itemId ? { ...l, quantity } : l)));
+      const unit = normalizeUnit(item.unit);
+      const qErr = qtyError(quantity, unit);
+      if (qErr) return { ok: false, error: qErr };
+      const next = roundQty(quantity);
+      if (next > item.stock)
+        return { ok: false, error: `Only ${formatQty(item.stock, unit)} in stock for ${item.name}.` };
+      setCart((c) => c.map((l) => (l.itemId === itemId ? { ...l, quantity: next } : l)));
       return { ok: true };
     },
     [data.items]
@@ -168,21 +182,32 @@ export function useStoreProvider(): StoreValue {
   const confirmSale = useCallback(
     (customerName: string) => {
       if (cart.length === 0) return { ok: false, error: "Cart is empty." };
+
+      // Re-check every line against current stock before anything is deducted.
+      const lines: SaleLine[] = [];
       for (const line of cart) {
         const item = data.items.find((i) => i.id === line.itemId);
         if (!item) return { ok: false, error: `${line.name} no longer exists.` };
+        const unit = normalizeUnit(item.unit);
+        const qErr = qtyError(line.quantity, unit);
+        if (qErr) return { ok: false, error: `${item.name}: ${qErr}` };
         if (line.quantity > item.stock)
-          return { ok: false, error: `Insufficient stock for ${item.name}. Only ${item.stock} left.` };
+          return {
+            ok: false,
+            error: `Insufficient stock for ${item.name}. Only ${formatQty(item.stock, unit)} left.`,
+          };
+        lines.push({
+          itemId: line.itemId,
+          name: line.name,
+          price: line.price,
+          unit,
+          quantity: line.quantity,
+          lineTotal: roundMoney(line.price * line.quantity),
+        });
       }
+
       const now = new Date();
-      const lines: SaleLine[] = cart.map((l) => ({
-        itemId: l.itemId,
-        name: l.name,
-        price: l.price,
-        quantity: l.quantity,
-        lineTotal: l.price * l.quantity,
-      }));
-      const grandTotal = lines.reduce((sum, l) => sum + l.lineTotal, 0);
+      const grandTotal = roundMoney(lines.reduce((sum, l) => sum + l.lineTotal, 0));
 
       // Next bill number = highest existing number + 1, so numbers stay unique
       // even after a sale has been deleted.
@@ -206,7 +231,7 @@ export function useStoreProvider(): StoreValue {
         ...d,
         items: d.items.map((item) => {
           const line = lines.find((l) => l.itemId === item.id);
-          return line ? { ...item, stock: item.stock - line.quantity } : item;
+          return line ? { ...item, stock: roundQty(item.stock - line.quantity) } : item;
         }),
         sales: [sale, ...d.sales],
       }));
@@ -227,10 +252,10 @@ export function useStoreProvider(): StoreValue {
       setData((d) => ({
         ...d,
         items: d.items.map((item) => {
-          const back = sale.lines
-            .filter((l) => l.itemId === item.id)
-            .reduce((n, l) => n + l.quantity, 0);
-          return back > 0 ? { ...item, stock: item.stock + back } : item;
+          const back = roundQty(
+            sale.lines.filter((l) => l.itemId === item.id).reduce((n, l) => n + l.quantity, 0)
+          );
+          return back > 0 ? { ...item, stock: roundQty(item.stock + back) } : item;
         }),
         sales: d.sales.filter((s) => s.id !== saleId),
       }));
@@ -239,8 +264,11 @@ export function useStoreProvider(): StoreValue {
     [data.items, data.sales]
   );
 
-  const cartCount = useMemo(() => cart.reduce((sum, l) => sum + l.quantity, 0), [cart]);
-  const cartTotal = useMemo(() => cart.reduce((sum, l) => sum + l.price * l.quantity, 0), [cart]);
+  const cartCount = useMemo(() => roundQty(cart.reduce((sum, l) => sum + l.quantity, 0)), [cart]);
+  const cartTotal = useMemo(
+    () => roundMoney(cart.reduce((sum, l) => sum + l.price * l.quantity, 0)),
+    [cart]
+  );
 
   return {
     data,

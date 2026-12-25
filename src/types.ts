@@ -3,7 +3,10 @@ export interface Item {
   name: string;
   category: string;
   price: number;
+  /** Quantity on hand, in `unit`. Whole numbers for pcs/box/etc., up to 3 decimals for m/kg/L/etc. */
   stock: number;
+  /** Unit of measure. Missing on older items, which are treated as "pcs". */
+  unit?: string;
   sku?: string;
 }
 
@@ -11,6 +14,7 @@ export interface CartLine {
   itemId: string;
   name: string;
   price: number;
+  unit?: string;
   quantity: number;
 }
 
@@ -18,6 +22,7 @@ export interface SaleLine {
   itemId: string;
   name: string;
   price: number;
+  unit?: string;
   quantity: number;
   lineTotal: number;
 }
